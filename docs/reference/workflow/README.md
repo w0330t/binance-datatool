@@ -31,6 +31,7 @@ result: ListSymbolsResult = await workflow.run()
 | `data_type` | *(required)* | Dataset type. |
 | `symbol_filter` | `None` | Optional typed filter applied to inferred metadata. `None` disables filtering. |
 | `client` | `None` | Optional pre-configured `ArchiveClient`. A default client is created when omitted. |
+| `exclude_symbols` | `frozenset()` | Raw symbols dropped by exact match before inference and filtering. |
 
 ### `run()`
 
@@ -40,7 +41,8 @@ async def run(self) -> ListSymbolsResult
 
 1. Calls `client.list_symbols()` for the configured market and retains the returned order
    in `raw_symbols`.
-2. Dispatches each raw symbol through `infer_spot_info` / `infer_um_info` / `infer_cm_info`
+2. Moves raw symbols found in `exclude_symbols` to `excluded`, then dispatches each
+   remaining raw symbol through `infer_spot_info` / `infer_um_info` / `infer_cm_info`
    according to `market_type`.
 3. Separates inferred records from raw symbol names with inference failures.
 4. If `symbol_filter` is set, separates the inferred records into `matched` and
@@ -59,7 +61,9 @@ shared type.
 | `inference_failures` | `list[str]` | Raw symbol names whose metadata inference failed. |
 | `inference_failure_count` | `int` | Read-only count equal to the length of `inference_failures`. |
 | `filtered_out` | `list[SymbolInfo]` | Inferred symbols rejected by the filter. Always empty when no filter is set. |
-| `raw_symbols` | `list[str]` | Every symbol returned by the archive in listing order, including inference failures and filter exclusions. Defaults to an empty list when constructing results manually. |
+| `raw_symbols` | `list[str]` | Every symbol returned by the archive in listing order, including inference failures, filter exclusions, and excluded symbols. Defaults to an empty list when constructing results manually. |
+| `excluded` | `list[str]` | Raw symbols dropped by `exclude_symbols`, in archive order. They appear in no other bucket. Defaults to an empty list. |
+| `excluded_symbols` | `int` | Read-only count equal to the length of `excluded`. `total_raw_symbols` sums `matched`, `filtered_out`, `inference_failures`, and `excluded`. |
 
 Input order is preserved within each bucket. `raw_symbols` preserves the full interleaving
 across buckets so unfiltered CLI output can print every directory in archive order.
@@ -97,10 +101,13 @@ result: ListFilesResult = await workflow.run()
 | `interval` | `None` | Kline interval directory. Required when `data_type.has_interval_layer` is `True`; must be `None` otherwise. |
 | `progress_bar` | `False` | When `True`, display an interactive tqdm progress bar on stderr via the shared progress-reporting framework. When `False`, emit sampled log lines at INFO level. See [`common.progress`](../common/progress.md). |
 | `client` | `None` | Optional pre-configured `ArchiveClient`. A default client is created when omitted. |
+| `start` | `None` | Optional inclusive lower date bound (`datetime.date`) on file partition periods. |
+| `end` | `None` | Optional inclusive upper date bound (`datetime.date`) on file partition periods. |
 
 The constructor calls the shared
 [`validate_interval()`](../common/path.md#validate_interval) rule and raises
-`ValueError` on mismatch before I/O. The CLI and archive client use the same rule
+`ValueError` on mismatch before I/O. It also raises `ValueError` when `start` is later
+than `end`. The CLI and archive client use the same rule
 at their existing validation boundaries.
 
 ### `run()`
@@ -114,7 +121,10 @@ async def run(self) -> ListFilesResult
    opens a single shared `aiohttp.ClientSession` and concurrently lists every
    symbol via `asyncio.as_completed`.
 2. Wraps each `(files, error)` tuple from the batch result into a
-   `SymbolListFilesResult` in batch dictionary order.
+   `SymbolListFilesResult` in batch dictionary order. When `start` or `end` is set,
+   each symbol's files are narrowed with `filter_files_by_period()`, which keeps files
+   whose [`ArchiveFile.period`](../archive/client.md#archivefile) overlaps the range (a
+   monthly file is kept if any day of its month is in range).
 
 The batch dictionary collapses duplicate symbol keys in first-occurrence order, so
 the returned `ListFilesResult` has one entry per distinct input key. The CLI strips
@@ -191,6 +201,8 @@ result = await workflow.run()
 | `client` | `None` | Optional pre-configured `ArchiveClient`. |
 | `download_func` | `None` | Optional alternate download callable. Receives `requests`, `inherit_proxy`, `concurrency`, and `progress_bar`; needs no aria2 preparation. `None` selects the built-in backend. |
 | `stdout_to_stderr` | `False` | Route built-in downloader child stdout to stderr after each batch. The JSON CLI enables this. Alternate callables retain their own output handling. |
+| `start` | `None` | Optional inclusive lower date bound, forwarded to `ArchiveListFilesWorkflow`. |
+| `end` | `None` | Optional inclusive upper date bound, forwarded to `ArchiveListFilesWorkflow`. |
 
 ### Download comparison
 
@@ -199,7 +211,8 @@ async def run(self) -> DiffResult | DownloadResult
 ```
 
 1. Delegates to `ArchiveListFilesWorkflow` to fetch remote file metadata for all
-   requested symbols concurrently.
+   requested symbols concurrently, applying the optional `start` / `end` date range.
+   Files outside the range are excluded from the diff entirely.
 2. Computes a diff by comparing each remote file against
    `archive_home / Path(remote.key)`. A file is skipped only when its local copy exists,
    its size matches the remote listing, it has no sibling `.aria2` control file, and

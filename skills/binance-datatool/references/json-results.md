@@ -21,10 +21,11 @@ The format has no schema version or success field and can change between CLI rel
 | `symbols` | `returned_symbols` | Selected symbol names in archive listing order. |
 | `matched` | `matched_symbols` | Inferred records that pass the filters. |
 | `filtered_out` | `filtered_out_symbols` | Inferred records excluded by the filters. |
+| `excluded` | `excluded_symbols` | Raw symbol names dropped by `--exclude-file`; always empty without it. |
 | `inference_failures` | `inference_failure_count` | Raw symbol names whose metadata inference failed. |
 
-`summary.total_raw_symbols` is the sum of the three classification counts. With no filter
-flags, `symbols` contains all raw names. With any filter flag, it contains the names in
+`summary.total_raw_symbols` is the sum of the four classification counts. With no filter
+flags, `symbols` contains all raw names except those in `excluded`. With any filter flag, it contains the names in
 `matched`, even if the chosen market ignores the filter. Both selections can exit `0`.
 
 Every inferred record contains the strings `symbol`, `base_asset`, and `quote_asset`.
@@ -52,7 +53,7 @@ distinct normalized symbol, in first-occurrence order. Each record has three fie
 | `requested_symbols` | Number of records in `per_symbol`. |
 | `successful_symbols` | Records with `error` equal to `null`. |
 | `failed_symbols` | Records with a listing error. |
-| `total_remote_files` | Files from successful listings before output filtering. |
+| `total_remote_files` | Files from successful listings inside any `--start` / `--end` range, before output filtering. |
 | `returned_files` | Sum of emitted `files` array lengths after filtering. |
 
 `--only-checksum` selects keys ending in `.CHECKSUM`. `--only-zip` excludes those keys.

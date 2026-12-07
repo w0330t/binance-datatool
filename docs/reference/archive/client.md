@@ -59,6 +59,10 @@ from binance_datatool.archive import ArchiveFile
 Declared as `@dataclass(slots=True, frozen=True)`, so instances are hashable and
 immutable.
 
+| Property | Type | Description |
+|----------|------|-------------|
+| `period` | `tuple[date, date]` | Inclusive `(first_day, last_day)` covered by the file, parsed from the trailing partition date in the key. Daily keys (`-YYYY-MM-DD.zip`) cover one day; monthly keys (`-YYYY-MM.zip`) cover the whole calendar month. `.zip.CHECKSUM` keys share their zip's period. Raises `ValueError` when the key has no recognised partition date. |
+
 ## `list_symbols()` (module-level convenience function)
 
 ```python

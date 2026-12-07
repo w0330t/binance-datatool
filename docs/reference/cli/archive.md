@@ -15,7 +15,7 @@ and empty stdout.
 binance-datatool list-symbols <MARKET_TYPE>
     [--freq FREQ] [--type TYPE]
     [--quote QUOTE ...] [--exclude-leverage] [--exclude-stables]
-    [--contract-type CONTRACT_TYPE] [--json]
+    [--contract-type CONTRACT_TYPE] [--exclude-file PATH] [--json]
 ```
 
 | Argument / Option | Type | Default | Description |
@@ -27,6 +27,7 @@ binance-datatool list-symbols <MARKET_TYPE>
 | `--exclude-leverage` | `bool` | `False` | Exclude leveraged spot tokens. Ignored for USDⓈ-M and COIN-M. |
 | `--exclude-stables` | `bool` | `False` | Exclude stablecoin pairs. Ignored for COIN-M. |
 | `--contract-type` | `ContractType` | `None` | Restrict futures symbols to `perpetual` or `delivery`. Ignored for spot. |
+| `--exclude-file` | `Path` | `None` | Exclusion table. Raw symbols in its first column are dropped by exact match before inference and filtering. Must exist; applies to every market. |
 | `--json` | `bool` | `False` | Emit one structured result with symbol selection and classification details. |
 
 With every filter flag at its default, the command returns every symbol directory in the
@@ -37,9 +38,31 @@ When filtered selection skips symbols with inference failures, one warning on st
 gives their count and names, visible without `-v`. `--freq` and `--type` select the archive
 prefix without enabling filtering.
 
+`--exclude-file` is not a filter flag: on its own it keeps unfiltered selection, returning
+the raw listing minus the excluded names. Combined with filter flags, excluded names are
+removed before matching. Excluded names never appear in `matched`, `filtered_out`, or the
+inference-failure warning.
+
 These selection and warning rules apply to text and JSON output. Text output writes one
 selected symbol per line to stdout. Every returned result exits `0`, including results with
 filter exclusions or inference failures.
+
+### Exclusion table
+
+The `--exclude-file` table is plain text:
+
+- Blank lines and lines whose first non-space character is `#` are ignored.
+- The first whitespace-delimited field of every other line is the symbol; further columns
+  (for example a category or a note) are ignored, so TSV annotation columns are allowed.
+- Symbols are uppercased and matched **exactly** against raw archive directory names.
+  Settled variants such as `ICPUSDT_SETTLED` are not excluded by `ICPUSDT`; list them
+  separately when needed.
+
+```
+# symbol	category
+AAPLUSDT	EQUITY
+BTCDOMUSDT	INDEX
+```
 
 ### JSON output
 
@@ -54,6 +77,8 @@ binance-datatool list-symbols spot --quote USDT --exclude-leverage --exclude-sta
 binance-datatool list-symbols um --quote USDT --quote USDC --contract-type perpetual
 binance-datatool list-symbols um --contract-type delivery
 binance-datatool list-symbols um --quote USDT --json
+binance-datatool list-symbols um --quote USDT --contract-type perpetual \
+  --exclude-file exclude_um.tsv
 ```
 
 ### Data flow
@@ -92,6 +117,7 @@ binance-datatool list-files <MARKET_TYPE> [SYMBOLS...]
     [--freq FREQ] [--type TYPE] [--interval INTERVAL]
     [-l | --long]
     [--only-zip | --only-checksum]
+    [--start YYYY-MM-DD] [--end YYYY-MM-DD]
     [--progress-bar] [--json]
 ```
 
@@ -109,7 +135,25 @@ preserving the caller-provided symbol order.
 | `--only-zip` | `bool` | `False` | Exclude keys ending in `.CHECKSUM`. Mutually exclusive with `--only-checksum`. |
 | `--only-checksum` | `bool` | `False` | Print only `.zip.CHECKSUM` files. Mutually exclusive with `--only-zip`. |
 | `--progress-bar` | `bool` | `False` | Show interactive tqdm progress bar on stderr. By default no interactive progress is shown; sampled log lines at INFO level are emitted instead. See [`common.progress`](../common/progress.md). |
+| `--start` | `YYYY-MM-DD` | `None` | Keep only files whose partition period ends on or after this day. See [date-range filtering](#date-range-filtering). |
+| `--end` | `YYYY-MM-DD` | `None` | Keep only files whose partition period starts on or before this day. |
 | `--json` | `bool` | `False` | Emit remote metadata in one structured result. Accepts `--long`, which has no effect on JSON fields. |
+
+### Date-range filtering
+
+`--start` and `--end` are inclusive and independent; either may be omitted to leave that
+side open. Each file's period is parsed from the trailing partition date in its name:
+
+| Partition | File name suffix | Period |
+|-----------|------------------|--------|
+| daily | `-YYYY-MM-DD.zip` | that single day |
+| monthly | `-YYYY-MM.zip` | the whole calendar month |
+
+A file is kept when its period **overlaps** `[start, end]`, so `--start 2024-01-15` keeps the
+`2024-01` monthly file. `.zip.CHECKSUM` files share the period of their zip. A start date
+later than the end date, or a date not in `YYYY-MM-DD` form, is a usage error (exit `2`).
+The range is applied after listing, so each symbol directory is still listed in full;
+`total_remote_files` counts only files inside the range.
 
 ### Symbol input resolution
 
@@ -252,6 +296,7 @@ binance-datatool [--archive-home PATH] download <MARKET_TYPE> [SYMBOLS...]
     [--freq FREQ] [--type TYPE] [--interval INTERVAL]
     [-n | --dry-run]
     [--aria2-proxy] [--concurrency N]
+    [--start YYYY-MM-DD] [--end YYYY-MM-DD]
     [--progress-bar] [--json]
 ```
 
@@ -275,6 +320,18 @@ this case, so JSON mode emits no result document.
 | `--aria2-proxy` | `bool` | `False` | Allow aria2c to inherit system proxy environment variables. By default, proxy env vars (`HTTP_PROXY`, `HTTPS_PROXY`, etc.) are stripped from the aria2c subprocess. |
 | `--concurrency` | `int` | `64` | Number of concurrent aria2 downloads. Values below 1 are usage errors (exit `2`). |
 | `--progress-bar` | `bool` | `False` | Show interactive tqdm progress bar on stderr. By default no interactive progress is shown; sampled log lines at INFO level are emitted instead. See [`common.progress`](../common/progress.md). |
+| `--start` | `YYYY-MM-DD` | `None` | Download only files whose partition period ends on or after this day. See [date-range filtering](#date-range-filtering). |
+| `--end` | `YYYY-MM-DD` | `None` | Download only files whose partition period starts on or before this day. |
+
+`--start` / `--end` use the same overlap semantics as [`list-files`](#date-range-filtering).
+Files outside the range are neither downloaded nor counted in the diff. A common pattern is
+to download monthly history without a range, then the daily tail not yet covered by monthly
+archives:
+
+```
+binance-datatool download um --freq monthly --type klines --interval 1h BTCUSDT
+binance-datatool download um --freq daily --type klines --interval 1h --start 2026-12-01 BTCUSDT
+```
 
 ### archive-home resolution
 

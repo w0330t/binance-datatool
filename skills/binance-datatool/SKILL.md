@@ -30,7 +30,11 @@ Use `list-symbols` with the intended frequency and dataset to discover symbol di
 Unfiltered output includes every listed name. Any filter flag skips names with inference
 failures, even if the filter does not apply to the market. Spot supports quote, stablecoin,
 and leverage filters. USDⓈ-M supports quote, stablecoin, and contract type. COIN-M filters
-only by contract type.
+only by contract type. `--exclude-file PATH` drops symbols listed in the first column of a
+table file, by exact name, in every market.
+
+`list-files` and `download` accept `--start` and `--end` (`YYYY-MM-DD`, inclusive). A file
+is kept when its daily or monthly partition overlaps the range.
 
 Use `list-files` to confirm which ZIPs exist for the exact selection. Both listing commands
 work without an Archive home.
