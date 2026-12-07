@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any, TypeAlias
 from urllib.parse import parse_qs, urlsplit
 
@@ -623,3 +623,43 @@ async def test_archive_client_list_files_in_dir_integration() -> None:
     assert any(file.key.endswith(".zip.CHECKSUM") for file in files)
     assert all(file.size > 0 for file in files)
     assert all(file.last_modified.tzinfo is UTC for file in files)
+
+
+def _archive_file(key: str) -> ArchiveFile:
+    """Build an archive file entry with fixed metadata for period tests."""
+    return ArchiveFile(key=key, size=1, last_modified=datetime(2026, 1, 1, tzinfo=UTC))
+
+
+@pytest.mark.parametrize(
+    ("key", "expected"),
+    [
+        (
+            "data/futures/um/monthly/klines/BTCUSDT/1h/BTCUSDT-1h-2024-02.zip",
+            (date(2024, 2, 1), date(2024, 2, 29)),
+        ),
+        (
+            "data/futures/um/monthly/fundingRate/BTCUSDT/BTCUSDT-fundingRate-2026-11.zip.CHECKSUM",
+            (date(2026, 11, 1), date(2026, 11, 30)),
+        ),
+        (
+            "data/futures/um/daily/klines/1000PEPEUSDT/1h/1000PEPEUSDT-1h-2026-12-05.zip",
+            (date(2026, 12, 5), date(2026, 12, 5)),
+        ),
+        (
+            "data/futures/um/daily/metrics/ETHUSDT_240927/ETHUSDT_240927-metrics-2024-09-01.zip",
+            (date(2024, 9, 1), date(2024, 9, 1)),
+        ),
+    ],
+)
+def test_archive_file_period_parses_monthly_and_daily_partitions(
+    key: str,
+    expected: tuple[date, date],
+) -> None:
+    """Monthly keys should span the whole month; daily keys a single day."""
+    assert _archive_file(key).period == expected
+
+
+def test_archive_file_period_rejects_key_without_partition_date() -> None:
+    """Keys without a trailing partition date should fail loudly."""
+    with pytest.raises(ValueError, match="cannot parse partition date"):
+        _ = _archive_file("data/futures/um/monthly/klines/BTCUSDT/1h/README.txt").period

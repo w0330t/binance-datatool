@@ -46,6 +46,7 @@ class ArchiveListSymbolsWorkflow:
         data_type: DataType,
         symbol_filter: SymbolFilter | None = None,
         client: ArchiveClient | None = None,
+        exclude_symbols: frozenset[str] = frozenset(),
     ) -> None:
         """Initialize the workflow.
 
@@ -56,12 +57,15 @@ class ArchiveListSymbolsWorkflow:
             symbol_filter: Optional typed symbol filter for inferred metadata.
             client: Optional pre-configured archive client. A default
                 :class:`ArchiveClient` is created when ``None``.
+            exclude_symbols: Raw symbols to drop by exact match before inference
+                and filtering. Dropped symbols are reported in ``excluded``.
         """
         self.market_type = market_type
         self.data_freq = data_freq
         self.data_type = data_type
         self.symbol_filter = symbol_filter
         self.client = client or ArchiveClient()
+        self.exclude_symbols = exclude_symbols
 
     async def run(self) -> ListSymbolsResult:
         """Execute the workflow and return structured symbol results.
@@ -75,7 +79,7 @@ class ArchiveListSymbolsWorkflow:
         )
         logger.info(
             "listing symbols for market_type={} data_freq={} data_type={} quote_assets={} "
-            "exclude_leverage={} exclude_stable_pairs={} contract_type={}",
+            "exclude_leverage={} exclude_stable_pairs={} contract_type={} exclude_symbols={}",
             self.market_type.value,
             self.data_freq.value,
             self.data_type.value,
@@ -83,6 +87,7 @@ class ArchiveListSymbolsWorkflow:
             exclude_leverage,
             exclude_stable_pairs,
             contract_type,
+            len(self.exclude_symbols),
         )
         raw_symbols = await self.client.list_symbols(
             self.market_type, self.data_freq, self.data_type
@@ -90,7 +95,11 @@ class ArchiveListSymbolsWorkflow:
 
         inferred = []
         inference_failures: list[str] = []
+        excluded: list[str] = []
         for symbol in raw_symbols:
+            if symbol in self.exclude_symbols:
+                excluded.append(symbol)
+                continue
             info = infer_symbol_info(self.market_type, symbol)
             if info is None:
                 inference_failures.append(symbol)
@@ -103,6 +112,7 @@ class ArchiveListSymbolsWorkflow:
                 inference_failures=inference_failures,
                 filtered_out=[],
                 raw_symbols=raw_symbols,
+                excluded=excluded,
             )
         else:
             matched = []
@@ -118,14 +128,16 @@ class ArchiveListSymbolsWorkflow:
                 inference_failures=inference_failures,
                 filtered_out=filtered_out,
                 raw_symbols=raw_symbols,
+                excluded=excluded,
             )
 
         logger.info(
             "listed symbols: total_raw_symbols={} matched_symbols={} filtered_out_symbols={} "
-            "inference_failure_count={}",
+            "excluded_symbols={} inference_failure_count={}",
             result.total_raw_symbols,
             result.matched_symbols,
             result.filtered_out_symbols,
+            result.excluded_symbols,
             result.inference_failure_count,
         )
         return result

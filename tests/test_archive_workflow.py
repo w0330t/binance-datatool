@@ -6,7 +6,7 @@ import errno
 import hashlib
 import os
 import time
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1575,3 +1575,147 @@ def test_verify_orphan_markers_preserve_single_target_matching(
     assert marker.exists() is other_orphan
     assert unrelated.exists()
     assert orphan.exists() is (orphan_suffix == ".zip")
+
+
+def _monthly_kline_file(month: str, *, checksum: bool = False) -> ArchiveFile:
+    """Build a USD-M monthly 1h kline archive entry for date-filter tests."""
+    suffix = ".zip.CHECKSUM" if checksum else ".zip"
+    return ArchiveFile(
+        key=f"data/futures/um/monthly/klines/BTCUSDT/1h/BTCUSDT-1h-{month}{suffix}",
+        size=1,
+        last_modified=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+
+
+@pytest.mark.asyncio
+async def test_archive_list_symbols_workflow_excludes_raw_symbols_by_exact_match() -> None:
+    """Excluded raw symbols should skip inference and land only in ``excluded``."""
+    workflow = ArchiveListSymbolsWorkflow(
+        market_type=MarketType.um,
+        data_freq=DataFrequency.daily,
+        data_type=DataType.klines,
+        client=FakeArchiveClient(
+            symbols=["AAPLUSDT", "BTCUSDT", "BTCZZZUNKNOWN", "ICPUSDT_SETTLED"]
+        ),
+        exclude_symbols=frozenset({"AAPLUSDT", "BTCZZZUNKNOWN", "ICPUSDT"}),
+    )
+
+    result = await workflow.run()
+
+    assert [info.symbol for info in result.matched] == ["BTCUSDT", "ICPUSDT_SETTLED"]
+    assert result.excluded == ["AAPLUSDT", "BTCZZZUNKNOWN"]
+    assert result.inference_failures == []
+    assert result.filtered_out == []
+    assert result.total_raw_symbols == 4
+
+
+@pytest.mark.asyncio
+async def test_archive_list_symbols_workflow_combines_exclusion_with_filter() -> None:
+    """Exclusion should apply before the typed symbol filter."""
+    workflow = ArchiveListSymbolsWorkflow(
+        market_type=MarketType.um,
+        data_freq=DataFrequency.daily,
+        data_type=DataType.klines,
+        symbol_filter=UmSymbolFilter(contract_type=ContractType.perpetual),
+        client=FakeArchiveClient(symbols=["BTCDOMUSDT", "BTCUSDT", "ETHUSDT_240927"]),
+        exclude_symbols=frozenset({"BTCDOMUSDT"}),
+    )
+
+    result = await workflow.run()
+
+    assert [info.symbol for info in result.matched] == ["BTCUSDT"]
+    assert [info.symbol for info in result.filtered_out] == ["ETHUSDT_240927"]
+    assert result.excluded == ["BTCDOMUSDT"]
+
+
+@pytest.mark.asyncio
+async def test_archive_list_files_workflow_filters_by_overlapping_period() -> None:
+    """Monthly files should be kept when any day of the month is inside the range."""
+    files = [
+        _monthly_kline_file("2024-01"),
+        _monthly_kline_file("2024-01", checksum=True),
+        _monthly_kline_file("2024-02"),
+        _monthly_kline_file("2024-03"),
+        _monthly_kline_file("2024-04"),
+    ]
+    workflow = ArchiveListFilesWorkflow(
+        market_type=MarketType.um,
+        data_freq=DataFrequency.monthly,
+        data_type=DataType.klines,
+        symbols=["BTCUSDT"],
+        interval="1h",
+        client=FakeArchiveClient(files_by_symbol={"BTCUSDT": files}),
+        start=date(2024, 1, 31),
+        end=date(2024, 3, 1),
+    )
+
+    result = await workflow.run()
+
+    assert [file.key.rsplit("-1h-", 1)[1] for file in result.per_symbol[0].files] == [
+        "2024-01.zip",
+        "2024-01.zip.CHECKSUM",
+        "2024-02.zip",
+        "2024-03.zip",
+    ]
+    assert result.total_remote_files == 4
+
+
+@pytest.mark.asyncio
+async def test_archive_list_files_workflow_supports_open_ended_ranges() -> None:
+    """A lone start or end bound should leave the other side unbounded."""
+    files = [_monthly_kline_file(month) for month in ("2024-01", "2024-02", "2024-03")]
+    client = FakeArchiveClient(files_by_symbol={"BTCUSDT": files})
+
+    def _workflow(**bounds: date) -> ArchiveListFilesWorkflow:
+        return ArchiveListFilesWorkflow(
+            market_type=MarketType.um,
+            data_freq=DataFrequency.monthly,
+            data_type=DataType.klines,
+            symbols=["BTCUSDT"],
+            interval="1h",
+            client=client,
+            **bounds,
+        )
+
+    after = await _workflow(start=date(2024, 2, 1)).run()
+    before = await _workflow(end=date(2024, 1, 31)).run()
+
+    assert [file.key for file in after.per_symbol[0].files] == [files[1].key, files[2].key]
+    assert [file.key for file in before.per_symbol[0].files] == [files[0].key]
+
+
+def test_archive_list_files_workflow_rejects_start_after_end() -> None:
+    """An inverted date range should be rejected at construction time."""
+    with pytest.raises(ValueError, match="later than end date"):
+        ArchiveListFilesWorkflow(
+            market_type=MarketType.um,
+            data_freq=DataFrequency.monthly,
+            data_type=DataType.funding_rate,
+            symbols=["BTCUSDT"],
+            client=FakeArchiveClient(),
+            start=date(2024, 2, 1),
+            end=date(2024, 1, 1),
+        )
+
+
+@pytest.mark.asyncio
+async def test_archive_download_workflow_diffs_only_files_in_date_range(tmp_path) -> None:
+    """Download diffs should ignore remote files outside the requested range."""
+    files = [_monthly_kline_file(month) for month in ("2023-12", "2024-01", "2024-02")]
+    workflow = ArchiveDownloadWorkflow(
+        market_type=MarketType.um,
+        data_freq=DataFrequency.monthly,
+        data_type=DataType.klines,
+        symbols=["BTCUSDT"],
+        archive_home=tmp_path,
+        interval="1h",
+        dry_run=True,
+        client=FakeArchiveClient(files_by_symbol={"BTCUSDT": files}),
+        start=date(2024, 1, 1),
+    )
+
+    result = await workflow.run()
+
+    assert isinstance(result, DiffResult)
+    assert result.total_remote == 2
+    assert [entry.remote.key for entry in result.to_download] == [files[1].key, files[2].key]

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import calendar
+import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import TYPE_CHECKING, TypeAlias
 from urllib.parse import urlencode
 from xml.etree import ElementTree
@@ -100,6 +102,10 @@ def _next_marker(root: ElementTree.Element, *, file_listing: bool) -> str | None
     return _required_text(contents[-1], f"{namespace}Key") if contents else None
 
 
+# Matches the trailing ``YYYY-MM`` or ``YYYY-MM-DD`` partition date of an archive file name.
+_ARCHIVE_DATE_RE = re.compile(r"-(\d{4})-(\d{2})(?:-(\d{2}))?\.zip(?:\.CHECKSUM)?$")
+
+
 def _extract_symbol(prefix: str) -> str:
     """Extract the last non-empty path segment from a prefix."""
     return prefix.rstrip("/").rsplit("/", maxsplit=1)[-1]
@@ -112,6 +118,34 @@ class ArchiveFile:
     key: str
     size: int
     last_modified: datetime
+
+    @property
+    def period(self) -> tuple[date, date]:
+        """Return the inclusive calendar date range covered by this file.
+
+        Daily partitions cover a single day; monthly partitions cover the
+        whole calendar month.  Checksum files share the period of their zip.
+
+        Returns:
+            ``(first_day, last_day)`` parsed from the trailing partition date
+            in the file name.
+
+        Raises:
+            ValueError: If the key does not end with a recognised partition date.
+        """
+        match = _ARCHIVE_DATE_RE.search(self.key)
+        if match is None:
+            msg = f"cannot parse partition date from archive key: {self.key}"
+            raise ValueError(msg)
+
+        year, month, day = match.groups()
+        year_num, month_num = int(year), int(month)
+        if day is not None:
+            single_day = date(year_num, month_num, int(day))
+            return single_day, single_day
+
+        last_day = calendar.monthrange(year_num, month_num)[1]
+        return date(year_num, month_num, 1), date(year_num, month_num, last_day)
 
 
 SymbolListingResult: TypeAlias = tuple[list[ArchiveFile], str | None]

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -221,6 +221,7 @@ def test_cli_list_symbols_json_preserves_unfiltered_archive_order(monkeypatch) -
             "returned_symbols": 2,
             "matched_symbols": 1,
             "filtered_out_symbols": 0,
+            "excluded_symbols": 0,
             "inference_failure_count": 1,
         },
         "symbols": ["UNKNOWN", "BTCUPUSDT"],
@@ -234,6 +235,7 @@ def test_cli_list_symbols_json_preserves_unfiltered_archive_order(monkeypatch) -
             }
         ],
         "filtered_out": [],
+        "excluded": [],
         "inference_failures": ["UNKNOWN"],
     }
     assert result.stderr == ""
@@ -292,6 +294,7 @@ def test_cli_list_symbols_json_classifies_market_records(
             "returned_symbols": 1,
             "matched_symbols": 1,
             "filtered_out_symbols": 1,
+            "excluded_symbols": 0,
             "inference_failure_count": 1,
         },
         "symbols": [matched.symbol],
@@ -311,6 +314,7 @@ def test_cli_list_symbols_json_classifies_market_records(
                 **excluded_attributes,
             }
         ],
+        "excluded": [],
         "inference_failures": ["UNKNOWN"],
     }
     assert document["dry_run"] is False
@@ -340,11 +344,13 @@ def test_cli_list_symbols_json_empty_and_verbose_results(monkeypatch, verbosity,
             "returned_symbols": 0,
             "matched_symbols": 0,
             "filtered_out_symbols": 0,
+            "excluded_symbols": 0,
             "inference_failure_count": 0,
         },
         "symbols": [],
         "matched": [],
         "filtered_out": [],
+        "excluded": [],
         "inference_failures": [],
     }
     if verbosity:
@@ -2713,3 +2719,185 @@ def test_cli_download_missing_aria2_reports_clean_error(monkeypatch, json_output
     assert "aria2c" in result.stderr
     assert "PATH" in result.stderr
     assert "Traceback" not in result.output
+
+
+def test_cli_list_symbols_reads_exclusion_table(monkeypatch, tmp_path) -> None:
+    """The exclusion table should use the first column and skip comments and blanks."""
+    table = tmp_path / "exclude.tsv"
+    table.write_text(
+        "# symbol\tcategory\n\naaplusdt\tEQUITY\nBTCDOMUSDT  INDEX\n  龙虾USDT\n",
+        encoding="utf-8",
+    )
+
+    async def fake_run(self) -> ListSymbolsResult:
+        assert self.exclude_symbols == frozenset({"AAPLUSDT", "BTCDOMUSDT", "龙虾USDT"})
+        return ListSymbolsResult(matched=[], inference_failures=[], filtered_out=[])
+
+    monkeypatch.setattr("binance_datatool.workflow.ArchiveListSymbolsWorkflow.run", fake_run)
+
+    result = runner.invoke(app, ["list-symbols", "um", "--exclude-file", str(table)])
+
+    assert result.exit_code == 0
+
+
+def test_cli_list_symbols_defaults_to_empty_exclusion(monkeypatch) -> None:
+    """Without --exclude-file the workflow should receive an empty exclusion set."""
+
+    async def fake_run(self) -> ListSymbolsResult:
+        assert self.exclude_symbols == frozenset()
+        return ListSymbolsResult(matched=[], inference_failures=[], filtered_out=[])
+
+    monkeypatch.setattr("binance_datatool.workflow.ArchiveListSymbolsWorkflow.run", fake_run)
+
+    result = runner.invoke(app, ["list-symbols", "um"])
+
+    assert result.exit_code == 0
+
+
+def test_cli_list_symbols_unfiltered_output_drops_excluded_raw_symbols(
+    monkeypatch, tmp_path
+) -> None:
+    """Without filter flags, raw archive order is kept minus excluded symbols."""
+    table = tmp_path / "exclude.txt"
+    table.write_text("AAPLUSDT\n", encoding="utf-8")
+
+    async def fake_run(self) -> ListSymbolsResult:
+        return ListSymbolsResult(
+            matched=[
+                UmSymbolInfo(
+                    symbol="BTCUSDT",
+                    base_asset="BTC",
+                    quote_asset="USDT",
+                    contract_type=ContractType.perpetual,
+                    is_stable_pair=False,
+                )
+            ],
+            inference_failures=["UNKNOWN"],
+            filtered_out=[],
+            raw_symbols=["AAPLUSDT", "BTCUSDT", "UNKNOWN"],
+            excluded=["AAPLUSDT"],
+        )
+
+    monkeypatch.setattr("binance_datatool.workflow.ArchiveListSymbolsWorkflow.run", fake_run)
+
+    text = runner.invoke(app, ["list-symbols", "um", "--exclude-file", str(table)])
+    as_json = runner.invoke(app, ["list-symbols", "um", "--exclude-file", str(table), "--json"])
+
+    assert text.exit_code == 0
+    assert text.stdout == "BTCUSDT\nUNKNOWN\n"
+    document = json.loads(as_json.stdout)
+    assert document["symbols"] == ["BTCUSDT", "UNKNOWN"]
+    assert document["excluded"] == ["AAPLUSDT"]
+    assert document["summary"]["excluded_symbols"] == 1
+    assert document["summary"]["total_raw_symbols"] == 3
+
+
+def test_cli_list_symbols_rejects_missing_exclusion_file(tmp_path) -> None:
+    """A missing exclusion table should be a usage error."""
+    result = runner.invoke(
+        app, ["list-symbols", "um", "--exclude-file", str(tmp_path / "missing.txt")]
+    )
+
+    assert result.exit_code == 2
+
+
+def test_cli_list_files_passes_date_range(monkeypatch) -> None:
+    """--start and --end should reach the list-files workflow as dates."""
+
+    async def fake_run(self) -> ListFilesResult:
+        assert self.start == date(2024, 1, 1)
+        assert self.end == date(2024, 6, 30)
+        return ListFilesResult(per_symbol=[])
+
+    monkeypatch.setattr("binance_datatool.workflow.ArchiveListFilesWorkflow.run", fake_run)
+
+    result = runner.invoke(
+        app,
+        [
+            "list-files",
+            "um",
+            "--freq",
+            "monthly",
+            "--type",
+            "fundingRate",
+            "--start",
+            "2024-01-01",
+            "--end",
+            "2024-06-30",
+            "BTCUSDT",
+        ],
+    )
+
+    assert result.exit_code == 0
+
+
+def test_cli_download_passes_date_range(monkeypatch) -> None:
+    """--start should reach the download workflow while --end stays open."""
+
+    async def fake_run(self) -> DownloadResult:
+        assert self.start == date(2026, 12, 1)
+        assert self.end is None
+        return DownloadResult(
+            total_remote=1,
+            skipped=0,
+            downloaded=1,
+            failed=0,
+            listing_errors=[],
+        )
+
+    monkeypatch.setattr("binance_datatool.workflow.ArchiveDownloadWorkflow.run", fake_run)
+
+    result = runner.invoke(
+        app,
+        [
+            "--archive-home",
+            "/tmp/archive-home",
+            "download",
+            "um",
+            "--type",
+            "klines",
+            "--interval",
+            "1h",
+            "--start",
+            "2026-12-01",
+            "BTCUSDT",
+        ],
+    )
+
+    assert result.exit_code == 0
+
+
+@pytest.mark.parametrize("command", ["list-files", "download"])
+def test_cli_rejects_start_after_end(command: str) -> None:
+    """An inverted date range should be a usage error before any network access."""
+    result = runner.invoke(
+        app,
+        [
+            "--archive-home",
+            "/tmp/archive-home",
+            command,
+            "um",
+            "--freq",
+            "monthly",
+            "--type",
+            "fundingRate",
+            "--start",
+            "2024-02-01",
+            "--end",
+            "2024-01-01",
+            "BTCUSDT",
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert "later than end date" in result.output
+
+
+def test_cli_rejects_non_iso_date() -> None:
+    """Dates must use the YYYY-MM-DD format."""
+    result = runner.invoke(
+        app,
+        ["list-files", "um", "--type", "fundingRate", "--start", "2024-01", "BTCUSDT"],
+    )
+
+    assert result.exit_code == 2

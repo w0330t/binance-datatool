@@ -21,6 +21,7 @@ from .results import DiffEntry, DiffResult, DownloadResult, SymbolListingError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
+    from datetime import date
 
     from binance_datatool.archive import Aria2DownloadResult
     from binance_datatool.common import DataFrequency, DataType, MarketType
@@ -46,6 +47,8 @@ class ArchiveDownloadWorkflow:
         download_func: Callable[..., Aria2DownloadResult] | None = None,
         concurrency: int = 64,
         stdout_to_stderr: bool = False,
+        start: date | None = None,
+        end: date | None = None,
     ) -> None:
         """Initialize the download workflow.
 
@@ -63,6 +66,8 @@ class ArchiveDownloadWorkflow:
             client: Optional pre-configured archive client.
             download_func: Optional alternate download callable; skips built-in preparation.
             stdout_to_stderr: Route built-in downloader child stdout to stderr.
+            start: Optional inclusive lower bound on file partition dates.
+            end: Optional inclusive upper bound on file partition dates.
         """
         if concurrency < 1:
             raise ValueError("concurrency must be at least 1")
@@ -78,6 +83,8 @@ class ArchiveDownloadWorkflow:
         self.progress_bar = progress_bar
         self.client = client or ArchiveClient()
         self.download_func = download_func
+        self.start = start
+        self.end = end
         self.stdout_to_stderr = stdout_to_stderr
 
     def _build_diff_result(self, list_result: ListFilesResult) -> DiffResult:
@@ -182,6 +189,8 @@ class ArchiveDownloadWorkflow:
             interval=self.interval,
             progress_bar=self.progress_bar,
             client=self.client,
+            start=self.start,
+            end=self.end,
         )
         list_result = await list_workflow.run()
         logger.info("scanning local store for diff")

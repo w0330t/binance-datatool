@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import sys
 from dataclasses import asdict
-from datetime import UTC
+from datetime import UTC, datetime
+from pathlib import Path  # noqa: TC003 - Typer resolves option annotations at runtime.
 from typing import TYPE_CHECKING, Annotated, TypeAlias
 
 import typer
@@ -39,7 +40,7 @@ from binance_datatool.workflow import (
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from pathlib import Path
+    from datetime import date
 
 
 DataFrequencyOption: TypeAlias = Annotated[
@@ -53,6 +54,25 @@ DataTypeOption: TypeAlias = Annotated[
 IntervalOption: TypeAlias = Annotated[
     str | None,
     typer.Option("--interval", help="Interval for kline-class data types."),
+]
+StartDateOption: TypeAlias = Annotated[
+    datetime | None,
+    typer.Option(
+        "--start",
+        formats=["%Y-%m-%d"],
+        help=(
+            "Keep only files whose partition overlaps dates on or after this day (YYYY-MM-DD). "
+            "Monthly files are kept when any day of the month is in range."
+        ),
+    ),
+]
+EndDateOption: TypeAlias = Annotated[
+    datetime | None,
+    typer.Option(
+        "--end",
+        formats=["%Y-%m-%d"],
+        help="Keep only files whose partition overlaps dates on or before this day (YYYY-MM-DD).",
+    ),
 ]
 ProgressBarOption: TypeAlias = Annotated[
     bool,
@@ -84,6 +104,19 @@ def list_symbols_command(
         ContractType | None,
         typer.Option("--contract-type", help="Filter futures symbols by contract type."),
     ] = None,
+    exclude_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--exclude-file",
+            exists=True,
+            dir_okay=False,
+            readable=True,
+            help=(
+                "Exclusion table: drop symbols listed in the first column of this file. "
+                "Blank lines and lines starting with '#' are ignored."
+            ),
+        ),
+    ] = None,
     json_output: JsonOutputOption = False,
 ) -> None:
     """List symbol directories under a Binance archive prefix.
@@ -102,10 +135,15 @@ def list_symbols_command(
         data_freq=data_freq,
         data_type=data_type,
         symbol_filter=symbol_filter,
+        exclude_symbols=_read_exclude_file(exclude_file) if exclude_file else frozenset(),
     )
     result = asyncio.run(workflow.run())
     filtering = bool(quotes or exclude_leverage or exclude_stables or contract_type)
-    symbols = [info.symbol for info in result.matched] if filtering else result.raw_symbols
+    if filtering:
+        symbols = [info.symbol for info in result.matched]
+    else:
+        excluded = set(result.excluded)
+        symbols = [symbol for symbol in result.raw_symbols if symbol not in excluded]
     if json_output:
         emit_json(
             "list-symbols",
@@ -115,11 +153,13 @@ def list_symbols_command(
                 "returned_symbols": len(symbols),
                 "matched_symbols": result.matched_symbols,
                 "filtered_out_symbols": result.filtered_out_symbols,
+                "excluded_symbols": result.excluded_symbols,
                 "inference_failure_count": result.inference_failure_count,
             },
             symbols=symbols,
             matched=[asdict(info) for info in result.matched],
             filtered_out=[asdict(info) for info in result.filtered_out],
+            excluded=result.excluded,
             inference_failures=result.inference_failures,
         )
     else:
@@ -131,6 +171,32 @@ def list_symbols_command(
             f"({', '.join(result.inference_failures)})",
             err=True,
         )
+
+
+def _read_exclude_file(path: Path) -> frozenset[str]:
+    """Read symbols from the first whitespace-delimited column of an exclusion table."""
+    symbols: set[str] = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        symbols.add(stripped.split()[0].upper())
+    return frozenset(symbols)
+
+
+def _resolve_date_range(
+    start: datetime | None,
+    end: datetime | None,
+) -> tuple[date | None, date | None]:
+    """Convert CLI datetimes to dates and validate their ordering."""
+    start_date = start.date() if start is not None else None
+    end_date = end.date() if end is not None else None
+    if start_date is not None and end_date is not None and start_date > end_date:
+        raise typer.BadParameter(
+            f"Start date {start_date} is later than end date {end_date}.",
+            param_hint="--start",
+        )
+    return start_date, end_date
 
 
 def _resolve_symbols(symbols: list[str] | None) -> list[str]:
@@ -275,6 +341,8 @@ def list_files_command(
         typer.Option("--only-checksum", help="Print only .zip.CHECKSUM files."),
     ] = False,
     progress_bar: ProgressBarOption = False,
+    start: StartDateOption = None,
+    end: EndDateOption = None,
     json_output: JsonOutputOption = False,
 ) -> None:
     """List archive files under one or more symbol directories."""
@@ -285,6 +353,7 @@ def list_files_command(
         )
 
     _validate_interval(data_type, interval)
+    start_date, end_date = _resolve_date_range(start, end)
 
     resolved_symbols = _resolve_symbols(symbols)
     if not resolved_symbols:
@@ -297,6 +366,8 @@ def list_files_command(
         symbols=resolved_symbols,
         interval=interval,
         progress_bar=progress_bar,
+        start=start_date,
+        end=end_date,
     )
     result = asyncio.run(workflow.run())
 
@@ -394,10 +465,13 @@ def download_command(
         typer.Option("--concurrency", min=1, help="Number of concurrent aria2 downloads."),
     ] = 64,
     progress_bar: ProgressBarOption = False,
+    start: StartDateOption = None,
+    end: EndDateOption = None,
     json_output: JsonOutputOption = False,
 ) -> None:
     """Download archive files into the local archive directory."""
     _validate_interval(data_type, interval)
+    start_date, end_date = _resolve_date_range(start, end)
 
     resolved_symbols = _resolve_symbols(symbols)
     if not resolved_symbols:
@@ -416,6 +490,8 @@ def download_command(
         concurrency=concurrency,
         progress_bar=progress_bar,
         stdout_to_stderr=json_output,
+        start=start_date,
+        end=end_date,
     )
     try:
         result = asyncio.run(workflow.run())

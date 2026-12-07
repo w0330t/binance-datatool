@@ -22,6 +22,7 @@ class ListSymbolsResult:
     inference_failures: list[str]
     filtered_out: list[SymbolInfo]
     raw_symbols: list[str] = field(default_factory=list)
+    excluded: list[str] = field(default_factory=list)
 
     @property
     def matched_symbols(self) -> int:
@@ -39,9 +40,19 @@ class ListSymbolsResult:
         return len(self.inference_failures)
 
     @property
+    def excluded_symbols(self) -> int:
+        """Return the number of raw symbols dropped by the exclusion table."""
+        return len(self.excluded)
+
+    @property
     def total_raw_symbols(self) -> int:
         """Return the total number of raw symbols returned by the archive."""
-        return self.matched_symbols + self.filtered_out_symbols + self.inference_failure_count
+        return (
+            self.matched_symbols
+            + self.filtered_out_symbols
+            + self.inference_failure_count
+            + self.excluded_symbols
+        )
 
 
 @dataclass(slots=True)
